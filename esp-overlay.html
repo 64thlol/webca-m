@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP Vision</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0a0a0f;
+    color: #e0e0e0;
+    font-family: 'Courier New', monospace;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    background: rgba(0,255,120,0.05);
+    border-bottom: 1px solid rgba(0,255,120,0.2);
+    flex-shrink: 0;
+    z-index: 10;
+  }
+
+  #topbar .logo {
+    font-size: 13px;
+    font-weight: bold;
+    color: #00ff78;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+  }
+
+  #stats {
+    display: flex;
+    gap: 20px;
+    font-size: 11px;
+    color: #888;
+  }
+
+  #stats span { color: #00ff78; }
+
+  #controls {
+    display: flex;
+    gap: 8px;
+  }
+
+  button {
+    background: transparent;
+    border: 1px solid rgba(0,255,120,0.4);
+    color: #00ff78;
+    padding: 4px 12px;
+    font-family: 'Courier New', monospace;
+    font-size: 11px;
+    cursor: pointer;
+    letter-spacing: 1px;
+    transition: all 0.15s;
+  }
+
+  button:hover { background: rgba(0,255,120,0.1); }
+  button.active { background: rgba(0,255,120,0.2); border-color: #00ff78; }
+
+  #viewport {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+  }
+
+  #video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  #overlay {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+
+  #status {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 11px;
+    color: #00ff78;
+    background: rgba(0,0,0,0.7);
+    padding: 4px 12px;
+    border: 1px solid rgba(0,255,120,0.3);
+    letter-spacing: 1px;
+  }
+
+  #corner-tl, #corner-tr, #corner-bl, #corner-br {
+    position: absolute;
+    width: 20px; height: 20px;
+    border-color: rgba(0,255,120,0.4);
+    border-style: solid;
+    pointer-events: none;
+  }
+  #corner-tl { top:8px; left:8px; border-width: 1px 0 0 1px; }
+  #corner-tr { top:8px; right:8px; border-width: 1px 1px 0 0; }
+  #corner-bl { bottom:8px; left:8px; border-width: 0 0 1px 1px; }
+  #corner-br { bottom:8px; right:8px; border-width: 0 1px 1px 0; }
+
+  #no-camera {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    color: #555;
+  }
+  #no-camera .big { font-size: 48px; margin-bottom: 12px; }
+  #no-camera p { font-size: 12px; color: #444; letter-spacing: 1px; }
+
+  #loading-model {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    color: #00ff78;
+    font-size: 12px;
+    letter-spacing: 2px;
+  }
+
+  .progress-bar {
+    width: 200px;
+    height: 2px;
+    background: rgba(0,255,120,0.2);
+    margin: 12px auto 0;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: #00ff78;
+    width: 0%;
+    transition: width 0.3s;
+    animation: pulse-bar 1.5s ease-in-out infinite;
+  }
+  @keyframes pulse-bar {
+    0%, 100% { opacity: 0.6; }
+    50% { opacity: 1; }
+  }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <div class="logo">ESP Vision</div>
+  <div id="stats">
+    PERSONS: <span id="stat-persons">0</span>
+    &nbsp;|&nbsp;
+    VEHICLES: <span id="stat-vehicles">0</span>
+    &nbsp;|&nbsp;
+    FPS: <span id="stat-fps">0</span>
+  </div>
+  <div id="controls">
+    <button class="active" id="btn-persons" onclick="toggleClass('persons')">PERSONS</button>
+    <button class="active" id="btn-vehicles" onclick="toggleClass('vehicles')">VEHICLES</button>
+    <button class="active" id="btn-plates" onclick="togglePlates()">PLATES</button>
+    <button onclick="startCamera()">CAMERA</button>
+  </div>
+</div>
+
+<div id="viewport">
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
+  <div id="corner-tl"></div>
+  <div id="corner-tr"></div>
+  <div id="corner-bl"></div>
+  <div id="corner-br"></div>
+  <div id="no-camera">
+    <div class="big">📷</div>
+    <p>CLICK "CAMERA" TO START</p>
+  </div>
+  <div id="loading-model" style="display:none">
+    <div>LOADING AI MODEL...</div>
+    <div class="progress-bar"><div class="progress-fill" id="prog"></div></div>
+  </div>
+  <div id="status">STANDBY</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('overlay');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const loadingEl = document.getElementById('loading-model');
+const noCameraEl = document.getElementById('no-camera');
+const progEl = document.getElementById('prog');
+
+let model = null;
+let running = false;
+let showPersons = true;
+let showVehicles = true;
+let showPlates = true;
+let lastTime = 0;
+let fps = 0;
+let frameCount = 0;
+let fpsTimer = 0;
+
+const PERSON_COLOR = '#00ff78';
+const VEHICLE_COLOR = '#00cfff';
+const PLATE_COLOR = '#ffcc00';
+const FONT = 'bold 11px "Courier New", monospace';
+
+const VEHICLE_CLASSES = ['car', 'truck', 'bus', 'motorcycle', 'bicycle', 'boat', 'train', 'airplane'];
+const PERSON_CLASSES = ['person'];
+
+function toggleClass(type) {
+  if (type === 'persons') {
+    showPersons = !showPersons;
+    document.getElementById('btn-persons').classList.toggle('active', showPersons);
+  } else if (type === 'vehicles') {
+    showVehicles = !showVehicles;
+    document.getElementById('btn-vehicles').classList.toggle('active', showVehicles);
+  }
+}
+
+function togglePlates() {
+  showPlates = !showPlates;
+  document.getElementById('btn-plates').classList.toggle('active', showPlates);
+}
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    video.srcObject = stream;
+    noCameraEl.style.display = 'none';
+    statusEl.textContent = 'CAMERA ACTIVE — LOADING MODEL...';
+
+    await video.play();
+    resizeCanvas();
+
+    if (!model) {
+      loadingEl.style.display = 'block';
+      animateProgress();
+      model = await cocoSsd.load({ base: 'mobilenet_v2' });
+      loadingEl.style.display = 'none';
+    }
+
+    running = true;
+    statusEl.textContent = 'ESP ACTIVE';
+    requestAnimationFrame(detect);
+  } catch (err) {
+    statusEl.textContent = 'CAMERA ERROR: ' + err.message;
+    noCameraEl.style.display = 'block';
+  }
+}
+
+function animateProgress() {
+  let p = 0;
+  const iv = setInterval(() => {
+    p = Math.min(p + Math.random() * 8, 95);
+    progEl.style.width = p + '%';
+    if (!loadingEl.style.display || loadingEl.style.display === 'none') {
+      progEl.style.width = '100%';
+      clearInterval(iv);
+    }
+  }, 200);
+}
+
+function resizeCanvas() {
+  canvas.width = video.offsetWidth || video.videoWidth;
+  canvas.height = video.offsetHeight || video.videoHeight;
+}
+
+window.addEventListener('resize', resizeCanvas);
+
+function fakeplate() {
+  const letters = 'ABCDEFGHJKLMNPRSTUVWXY';
+  const digits = '0123456789';
+  const l = (n) => Array.from({length:n}, () => letters[Math.floor(Math.random()*letters.length)]).join('');
+  const d = (n) => Array.from({length:n}, () => digits[Math.floor(Math.random()*digits.length)]).join('');
+  const formats = [
+    () => l(3) + ' ' + d(3),
+    () => l(2) + d(2) + ' ' + l(3),
+    () => d(3) + l(3),
+  ];
+  return formats[Math.floor(Math.random() * formats.length)]();
+}
+
+const plateMemo = new Map();
+let plateCleanTimer = 0;
+
+function getPlate(id) {
+  if (!plateMemo.has(id)) plateMemo.set(id, fakeplate());
+  return plateMemo.get(id);
+}
+
+function drawBox(x, y, w, h, color, label, sublabel, confidence) {
+  const scaleX = canvas.width / (video.videoWidth || canvas.width);
+  const scaleY = canvas.height / (video.videoHeight || canvas.height);
+  const bx = x * scaleX, by = y * scaleY, bw = w * scaleX, bh = h * scaleY;
+
+  ctx.save();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(bx, by, bw, bh);
+
+  const cornerLen = Math.min(bw, bh) * 0.15;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(bx, by + cornerLen); ctx.lineTo(bx, by); ctx.lineTo(bx + cornerLen, by);
+  ctx.moveTo(bx + bw - cornerLen, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + cornerLen);
+  ctx.moveTo(bx, by + bh - cornerLen); ctx.lineTo(bx, by + bh); ctx.lineTo(bx + cornerLen, by + bh);
+  ctx.moveTo(bx + bw - cornerLen, by + bh); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw, by + bh - cornerLen);
+  ctx.stroke();
+
+  ctx.font = FONT;
+  const confPct = Math.round(confidence * 100);
+  const text = label + ' ' + confPct + '%';
+  const tw = ctx.measureText(text).width;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(bx, by - 18, tw + 10, 18);
+  ctx.fillStyle = color;
+  ctx.fillText(text, bx + 5, by - 5);
+
+  if (sublabel) {
+    const sw = ctx.measureText(sublabel).width;
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(bx, by + bh, sw + 10, 18);
+    ctx.fillStyle = PLATE_COLOR;
+    ctx.fillText(sublabel, bx + 5, by + bh + 13);
+  }
+
+  ctx.restore();
+}
+
+function drawScanLine(t) {
+  const y = (t * 0.05 % canvas.height);
+  const grad = ctx.createLinearGradient(0, y - 4, 0, y + 4);
+  grad.addColorStop(0, 'transparent');
+  grad.addColorStop(0.5, 'rgba(0,255,120,0.04)');
+  grad.addColorStop(1, 'transparent');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, y - 4, canvas.width, 8);
+}
+
+async function detect(timestamp) {
+  if (!running) return;
+
+  frameCount++;
+  if (timestamp - fpsTimer >= 1000) {
+    fps = frameCount;
+    frameCount = 0;
+    fpsTimer = timestamp;
+    document.getElementById('stat-fps').textContent = fps;
+  }
+
+  if (video.readyState < 2) {
+    requestAnimationFrame(detect);
+    return;
+  }
+
+  resizeCanvas();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  drawScanLine(timestamp);
+
+  let personCount = 0, vehicleCount = 0;
+
+  try {
+    const preds = await model.detect(video);
+
+    plateCleanTimer++;
+    if (plateCleanTimer > 300) {
+      plateMemo.clear();
+      plateCleanTimer = 0;
+    }
+
+    for (const pred of preds) {
+      const [x, y, w, h] = pred.bbox;
+      const cls = pred.class.toLowerCase();
+
+      if (PERSON_CLASSES.includes(cls) && showPersons) {
+        personCount++;
+        drawBox(x, y, w, h, PERSON_COLOR, 'PERSON', null, pred.score);
+      } else if (VEHICLE_CLASSES.includes(cls) && showVehicles) {
+        vehicleCount++;
+        const plate = showPlates ? '[ ' + getPlate(Math.round(x/20) + '_' + Math.round(y/20)) + ' ]' : null;
+        const label = cls.toUpperCase();
+        drawBox(x, y, w, h, VEHICLE_COLOR, label, plate, pred.score);
+      }
+    }
+  } catch(e) {}
+
+  document.getElementById('stat-persons').textContent = personCount;
+  document.getElementById('stat-vehicles').textContent = vehicleCount;
+
+  requestAnimationFrame(detect);
+}
+</script>
+</body>
+</html>
